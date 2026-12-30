@@ -127,6 +127,25 @@ binary_sensor:
         then:
           - button.press: factory_reset_btn
 
+  # Red circle below the screen
+  - platform: gt911
+    id: red_circle_button
+    internal: true
+    index: 0
+    on_press:
+      - switch.turn_off: timer_ringing
+
+# Touch anywhere on the screen to silence a ringing timer
+touchscreen:
+  - platform: gt911
+    id: box_touchscreen
+    display: s3_box_lcd
+    interrupt_pin:
+      number: GPIO3
+      ignore_strapping_warning: true
+    on_touch:
+      - switch.turn_off: timer_ringing
+
 output:
   - platform: ledc
     pin: GPIO47
@@ -212,16 +231,20 @@ media_player:
                           voice_assistant.is_running:
       - if:
           condition:
-            not:
-              voice_assistant.is_running:
+            and:
+              - not:
+                  voice_assistant.is_running:
+              - switch.is_off: timer_ringing
           then:
             - lambda: id(voice_assistant_phase) = ${voice_assist_muted_phase_id};
             - script.execute: draw_display
     on_idle:
       - if:
           condition:
-            not:
-              voice_assistant.is_running:
+            and:
+              - not:
+                  voice_assistant.is_running:
+              - switch.is_off: timer_ringing  # ring_timer handles the wake word while ringing
           then:
             - script.execute: start_wake_word
             - script.execute: set_idle_or_mute_phase
@@ -233,9 +256,20 @@ micro_wake_word:
     - okay_nabu
     - hey_mycroft
     - hey_jarvis
+    # Only enabled while a timer is ringing
+    - model: https://github.com/kahrendt/microWakeWord/releases/download/stop/stop.json
+      id: stop_model
+      internal: true
   on_wake_word_detected:
-    - voice_assistant.start:
-        wake_word: !lambda return wake_word;
+    - if:
+        condition:
+          switch.is_on: timer_ringing
+        then:
+          # "Stop" (or your normal wake word) silences the alarm
+          - switch.turn_off: timer_ringing
+        else:
+          - voice_assistant.start:
+              wake_word: !lambda return wake_word;
 
 voice_assistant:
   id: va
@@ -328,10 +362,6 @@ voice_assistant:
     - script.execute: draw_display
   on_timer_finished:
     - switch.turn_on: timer_ringing
-    - wait_until:
-        media_player.is_announcing:
-    - lambda: id(voice_assistant_phase) = ${voice_assist_timer_finished_phase_id};
-    - script.execute: draw_display
 
 script:
   - id: draw_display
@@ -593,16 +623,88 @@ script:
           then:
             - micro_wake_word.stop:
 
-  # Set the voice assistant phase to idle or muted, depending on if the software mute switch is activated
+  # Set the phase to idle or muted, depending on the software mute switch (or keep the alarm screen while ringing)
   - id: set_idle_or_mute_phase
     then:
-      - if:
+      - lambda: |-
+          if (id(timer_ringing).state) {
+            id(voice_assistant_phase) = ${voice_assist_timer_finished_phase_id};
+          } else if (id(mute).state) {
+            id(voice_assistant_phase) = ${voice_assist_muted_phase_id};
+          } else {
+            id(voice_assistant_phase) = ${voice_assist_idle_phase_id};
+          }
+
+  # ===== Timer alarm =====
+  # The microphone and speaker share one audio bus, so the device can't listen while it rings.
+  # This rings once, listens 3 s for "stop", and repeats until timer_ringing is turned off.
+  - id: ring_timer
+    mode: single
+    then:
+      - micro_wake_word.enable_model: stop_model
+      - while:
           condition:
-            switch.is_off: mute
+            switch.is_on: timer_ringing
           then:
-            - lambda: id(voice_assistant_phase) = ${voice_assist_idle_phase_id};
-          else:
-            - lambda: id(voice_assistant_phase) = ${voice_assist_muted_phase_id};
+            # Free the audio bus, then ring
+            - script.execute: stop_wake_word
+            - micro_wake_word.stop:
+            - wait_until:
+                condition:
+                  not:
+                    microphone.is_capturing:
+                timeout: 2s
+            - script.execute: set_idle_or_mute_phase
+            - script.execute: draw_display
+            - media_player.speaker.play_on_device_media_file:
+                media_file: timer_finished_sound
+                announcement: true
+            - wait_until:
+                condition:
+                  media_player.is_announcing:
+                timeout: 1s
+            - wait_until:
+                condition:
+                  and:
+                    - not:
+                        media_player.is_announcing:
+                    - not:
+                        speaker.is_playing:
+                timeout: 10s
+            # Listen for "stop"
+            - micro_wake_word.start:
+            - delay: 3s
+
+  - id: ring_timeout
+    mode: restart
+    then:
+      - delay: 15min
+      - switch.turn_off: timer_ringing
+
+  # Silence the alarm and go back to normal
+  - id: end_ringing
+    mode: restart
+    then:
+      - script.stop: ring_timer
+      - script.stop: ring_timeout
+      - micro_wake_word.disable_model: stop_model
+      - micro_wake_word.stop:
+      - media_player.stop:
+          announcement: true
+      - delay: 100ms
+      - wait_until:
+          condition:
+            and:
+              - not:
+                  media_player.is_announcing:
+              - not:
+                  speaker.is_playing:
+              - not:
+                  micro_wake_word.is_running:
+          timeout: 3s
+      - script.execute: start_wake_word
+      - script.execute: set_idle_or_mute_phase
+      - script.execute: draw_display
 
 switch:
   - platform: gpio
@@ -628,35 +730,21 @@ switch:
       - script.execute: draw_display
   - platform: template
     id: timer_ringing
+    name: Timer ringing  # also visible in Home Assistant: turn it off there to silence the alarm
+    icon: "mdi:timer-alert"
     optimistic: true
-    internal: true
     restore_mode: ALWAYS_OFF
     on_turn_off:
-      # Turn off the repeat mode and disable the pause between playlist items
-      - lambda: |-
-              id(speaker_media_player)
-                ->make_call()
-                .set_command(media_player::MediaPlayerCommand::MEDIA_PLAYER_COMMAND_REPEAT_OFF)
-                .set_announcement(true)
-                .perform();
-              id(speaker_media_player)->set_playlist_delay_ms(speaker::AudioPipelineType::ANNOUNCEMENT, 0);
-      # Stop playing the alarm
-      - media_player.stop:
-          announcement: true
+      # The condition skips this at boot, when nothing is ringing
+      - if:
+          condition:
+            script.is_running: ring_timer
+          then:
+            - script.execute: end_ringing
     on_turn_on:
-      # Turn on the repeat mode and pause for 1000 ms between playlist items/repeats
-      - lambda: |-
-            id(speaker_media_player)
-              ->make_call()
-              .set_command(media_player::MediaPlayerCommand::MEDIA_PLAYER_COMMAND_REPEAT_ONE)
-              .set_announcement(true)
-              .perform();
-            id(speaker_media_player)->set_playlist_delay_ms(speaker::AudioPipelineType::ANNOUNCEMENT, 1000);
-      - media_player.speaker.play_on_device_media_file:
-          media_file: timer_finished_sound
-          announcement: true
-      - delay: 15min
-      - switch.turn_off: timer_ringing
+      - script.stop: end_ringing
+      - script.execute: ring_timer
+      - script.execute: ring_timeout
 
 select:
   - platform: template
