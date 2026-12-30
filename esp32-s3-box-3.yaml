@@ -496,8 +496,8 @@ script:
       - lambda: |
           id(check_if_timers_active).execute();
           if (id(global_is_timer_active)){
-            id(s3_box_lcd).filled_rectangle(80 , 40 , 160 , 50 , Color::WHITE );
-            id(s3_box_lcd).rectangle(80 , 40 , 160 , 50 , Color::BLACK );
+            id(s3_box_lcd).filled_rectangle(149 , 45 , 140 , 50 , Color::WHITE );
+            id(s3_box_lcd).rectangle(149 , 45 , 140 , 50 , Color::BLACK );
 
             id(fetch_first_active_timer).execute();
             int hours_left = floor(id(global_first_active_timer).seconds_left / 3600);
@@ -513,7 +513,7 @@ script:
             } else {
               display_string = display_minute + ":" + display_seconds;
             }
-            id(s3_box_lcd).printf(120, 47, id(font_timer), Color::BLACK, "%s", display_string.c_str());
+            id(s3_box_lcd).printf(219, 70, id(font_timer), Color::BLACK, TextAlign::CENTER, "%s", display_string.c_str());
           }
 
   # ===== Home info (weather + room temperatures) =====
@@ -522,6 +522,10 @@ script:
     mode: restart
     then:
       - delay: 2s
+      - script.execute: redraw_if_idle
+
+  - id: redraw_if_idle
+    then:
       - if:
           condition:
             lambda: |-
@@ -576,6 +580,13 @@ script:
           float outdoor = id(outdoor_temp).state;
           if (std::isnan(outdoor)) outdoor = id(weather_temp).state;
           lcd.print(60, 5, id(font_timer), Color::WHITE, format_temp(outdoor).c_str());
+
+          // Left: time and date (from Home Assistant, in its time zone)
+          auto now = id(ha_time).now();
+          if (now.is_valid()) {
+            lcd.strftime(80, 64, id(font_clock), Color::WHITE, TextAlign::TOP_CENTER, "%H:%M", now);
+            lcd.strftime(80, 122, id(font_date), grey, TextAlign::TOP_CENTER, "%a %d %b", now);
+          }
 
           // Bottom: three rooms (stays above the timer bar, which starts at y=225)
           const char *names[] = {"${room_1_name}", "${room_2_name}", "${room_3_name}"};
@@ -898,6 +909,21 @@ font:
       type: gfonts
       family: ${font_family}
       weight: 300
+    id: font_clock
+    size: 50
+    glyphs: "0123456789:"
+  - file:
+      type: gfonts
+      family: ${font_family}
+      weight: 300
+    id: font_date
+    size: 20
+    glyphsets:
+      - ${font_glyphsets}
+  - file:
+      type: gfonts
+      family: ${font_family}
+      weight: 300
     id: font_room_temp
     size: 24
     glyphsets:
@@ -921,6 +947,17 @@ font:
       - "\U000F0599"  # sunny
       - "\U000F059D"  # windy
       - "\U000F059E"  # windy-variant
+
+time:
+  - platform: homeassistant
+    id: ha_time
+    on_time_sync:
+      - script.execute: refresh_home_info
+    on_time:
+      # Redraw the clock every minute
+      - seconds: 0
+        then:
+          - script.execute: redraw_if_idle
 
 sensor:
   - platform: homeassistant
@@ -1018,7 +1055,7 @@ display:
       - id: idle_page
         lambda: |-
           it.fill(id(idle_color));
-          it.image((it.get_width() / 2), 104, id(casita_idle), ImageAlign::CENTER);
+          it.image(219, 104, id(casita_idle), ImageAlign::CENTER);
           id(draw_home_info).execute();
           id(draw_timer_timeline).execute();
           id(draw_active_timer_widget).execute();
