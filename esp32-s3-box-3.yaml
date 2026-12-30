@@ -2,6 +2,20 @@
 substitutions:
   name: esp32-s3-box-3
   friendly_name: ESP32 S3 Box 3
+
+  # ===== Home info on the idle screen: put YOUR Home Assistant entity IDs here =====
+  # Find them in HA under Developer Tools > States.
+  weather_entity: weather.forecast_home
+  # Outdoor sensor (WS2900). If it is missing or unavailable, the temperature of weather_entity is shown.
+  outdoor_temp_entity: sensor.ws2900_v2_02_03_outdoor_temperature
+  room_1_name: Living room
+  room_1_temp_entity: sensor.living_room_thermometer_temperature
+  room_2_name: Main bedroom
+  room_2_temp_entity: sensor.main_bedroom_thermometer_temperature
+  room_3_name: Small bedroom
+  room_3_temp_entity: sensor.0x0ceff6fffe79d03d_temperature
+  # =================================================================================
+
   loading_illustration_file: https://github.com/esphome/wake-word-voice-assistants/raw/main/casita/loading_320_240.png
   idle_illustration_file: https://github.com/esphome/wake-word-voice-assistants/raw/main/casita/idle_320_240.png
   listening_illustration_file: https://github.com/esphome/wake-word-voice-assistants/raw/main/casita/listening_320_240.png
@@ -38,7 +52,7 @@ substitutions:
 esphome:
   name: ${name}
   friendly_name: ${friendly_name}
-  min_version: 2025.5.0
+  min_version: 2026.7.0
   name_add_mac_suffix: true
   on_boot:
     priority: 600
@@ -472,6 +486,76 @@ script:
             id(s3_box_lcd).printf(120, 47, id(font_timer), Color::BLACK, "%s", display_string.c_str());
           }
 
+  # ===== Home info (weather + room temperatures) =====
+  # Redraws shortly after new values arrive, but only while the idle or muted screen is showing.
+  - id: refresh_home_info
+    mode: restart
+    then:
+      - delay: 2s
+      - if:
+          condition:
+            lambda: |-
+              return !id(init_in_progress) &&
+                     (id(voice_assistant_phase) == ${voice_assist_idle_phase_id} ||
+                      id(voice_assistant_phase) == ${voice_assist_muted_phase_id});
+          then:
+            - script.execute: draw_display
+
+  - id: draw_home_info
+    then:
+      - lambda: |-
+          auto &lcd = *id(s3_box_lcd);
+          const Color grey(170, 170, 170);
+
+          // One decimal, "--" when unknown, and never "-0.0"
+          auto format_temp = [](float t) -> std::string {
+            if (std::isnan(t)) return "--";
+            if (std::fabs(t) < 0.05f) t = 0.0f;
+            char buf[16];
+            snprintf(buf, sizeof(buf), "%.1f°", t);
+            return buf;
+          };
+
+          // Top: weather icon, outdoor temperature, condition
+          struct Condition { const char *state; const char *icon; const char *label; };
+          static const Condition CONDITIONS[] = {
+              {"clear-night", "\U000F0594", "Clear"},
+              {"cloudy", "\U000F0590", "Cloudy"},
+              {"exceptional", "\U000F09E0", "Warning"},
+              {"fog", "\U000F0591", "Fog"},
+              {"hail", "\U000F0592", "Hail"},
+              {"lightning", "\U000F0593", "Thunder"},
+              {"lightning-rainy", "\U000F067E", "Thunderstorm"},
+              {"partlycloudy", "\U000F0595", "Partly cloudy"},
+              {"pouring", "\U000F0596", "Heavy rain"},
+              {"rainy", "\U000F0597", "Rain"},
+              {"snowy", "\U000F0598", "Snow"},
+              {"snowy-rainy", "\U000F067F", "Sleet"},
+              {"sunny", "\U000F0599", "Sunny"},
+              {"windy", "\U000F059D", "Windy"},
+              {"windy-variant", "\U000F059E", "Windy"},
+          };
+          const std::string condition = id(weather_condition).state;
+          for (const auto &c : CONDITIONS) {
+            if (condition == c.state) {
+              lcd.print(10, 4, id(font_weather_icon), id(weather_icon_color), c.icon);
+              lcd.print(310, 14, id(font_response), grey, TextAlign::TOP_RIGHT, c.label);
+              break;
+            }
+          }
+          float outdoor = id(outdoor_temp).state;
+          if (std::isnan(outdoor)) outdoor = id(weather_temp).state;
+          lcd.print(60, 5, id(font_timer), Color::WHITE, format_temp(outdoor).c_str());
+
+          // Bottom: three rooms (stays above the timer bar, which starts at y=225)
+          const char *names[] = {"${room_1_name}", "${room_2_name}", "${room_3_name}"};
+          const float temps[] = {id(room_1_temp).state, id(room_2_temp).state, id(room_3_temp).state};
+          for (int i = 0; i < 3; i++) {
+            const int x = 54 + i * 106;
+            lcd.print(x, 168, id(font_room_temp), Color::WHITE, TextAlign::TOP_CENTER, format_temp(temps[i]).c_str());
+            lcd.print(x, 200, id(font_response), grey, TextAlign::TOP_CENTER, names[i]);
+          }
+
   # Starts either mWW or the streaming wake word, depending on the configured location
   - id: start_wake_word
     then:
@@ -641,47 +725,56 @@ globals:
     restore_value: false
 
 image:
-  - file: ${error_illustration_file}
+  - platform: file
+    file: ${error_illustration_file}
     id: casita_error
     resize: 320x240
     type: RGB
     transparency: alpha_channel
-  - file: ${idle_illustration_file}
+  - platform: file
+    file: ${idle_illustration_file}
     id: casita_idle
-    resize: 320x240
+    resize: 200x150  # smaller than the other pages, to make room for the home info
     type: RGB
     transparency: alpha_channel
-  - file: ${listening_illustration_file}
+  - platform: file
+    file: ${listening_illustration_file}
     id: casita_listening
     resize: 320x240
     type: RGB
     transparency: alpha_channel
-  - file: ${thinking_illustration_file}
+  - platform: file
+    file: ${thinking_illustration_file}
     id: casita_thinking
     resize: 320x240
     type: RGB
     transparency: alpha_channel
-  - file: ${replying_illustration_file}
+  - platform: file
+    file: ${replying_illustration_file}
     id: casita_replying
     resize: 320x240
     type: RGB
     transparency: alpha_channel
-  - file: ${timer_finished_illustration_file}
+  - platform: file
+    file: ${timer_finished_illustration_file}
     id: casita_timer_finished
     resize: 320x240
     type: RGB
     transparency: alpha_channel
-  - file: ${loading_illustration_file}
+  - platform: file
+    file: ${loading_illustration_file}
     id: casita_initializing
     resize: 320x240
     type: RGB
     transparency: alpha_channel
-  - file: https://github.com/esphome/wake-word-voice-assistants/raw/main/error_box_illustrations/error-no-wifi.png
+  - platform: file
+    file: https://github.com/esphome/wake-word-voice-assistants/raw/main/error_box_illustrations/error-no-wifi.png
     id: error_no_wifi
     resize: 320x240
     type: RGB
     transparency: alpha_channel
-  - file: https://github.com/esphome/wake-word-voice-assistants/raw/main/error_box_illustrations/error-no-ha.png
+  - platform: file
+    file: https://github.com/esphome/wake-word-voice-assistants/raw/main/error_box_illustrations/error-no-ha.png
     id: error_no_ha
     resize: 320x240
     type: RGB
@@ -713,8 +806,69 @@ font:
     size: 30
     glyphsets:
       - ${font_glyphsets}
+  - file:
+      type: gfonts
+      family: ${font_family}
+      weight: 300
+    id: font_room_temp
+    size: 24
+    glyphsets:
+      - ${font_glyphsets}
+  - file: https://github.com/Templarian/MaterialDesign-Webfont/raw/v7.4.47/fonts/materialdesignicons-webfont.ttf
+    id: font_weather_icon
+    size: 40
+    glyphs:
+      - "\U000F0594"  # clear-night
+      - "\U000F0590"  # cloudy
+      - "\U000F09E0"  # exceptional
+      - "\U000F0591"  # fog
+      - "\U000F0592"  # hail
+      - "\U000F0593"  # lightning
+      - "\U000F067E"  # lightning-rainy
+      - "\U000F0595"  # partlycloudy
+      - "\U000F0596"  # pouring
+      - "\U000F0597"  # rainy
+      - "\U000F0598"  # snowy
+      - "\U000F067F"  # snowy-rainy
+      - "\U000F0599"  # sunny
+      - "\U000F059D"  # windy
+      - "\U000F059E"  # windy-variant
+
+sensor:
+  - platform: homeassistant
+    id: weather_temp
+    entity_id: ${weather_entity}
+    attribute: temperature
+    on_value:
+      - script.execute: refresh_home_info
+  - platform: homeassistant
+    id: outdoor_temp
+    entity_id: ${outdoor_temp_entity}
+    on_value:
+      - script.execute: refresh_home_info
+  - platform: homeassistant
+    id: room_1_temp
+    entity_id: ${room_1_temp_entity}
+    on_value:
+      - script.execute: refresh_home_info
+  - platform: homeassistant
+    id: room_2_temp
+    entity_id: ${room_2_temp_entity}
+    on_value:
+      - script.execute: refresh_home_info
+  - platform: homeassistant
+    id: room_3_temp
+    entity_id: ${room_3_temp_entity}
+    on_value:
+      - script.execute: refresh_home_info
 
 text_sensor:
+  - platform: homeassistant
+    id: weather_condition
+    entity_id: ${weather_entity}
+    on_value:
+      - script.execute: refresh_home_info
+
   - id: text_request
     platform: template
     on_value:
@@ -752,6 +906,8 @@ color:
     hex: "26ed3a"
   - id: paused_timer_color
     hex: "3b89e3"
+  - id: weather_icon_color
+    hex: "ffc83d"
 
 spi:
   - id: spi_bus
@@ -774,7 +930,8 @@ display:
       - id: idle_page
         lambda: |-
           it.fill(id(idle_color));
-          it.image((it.get_width() / 2), (it.get_height() / 2), id(casita_idle), ImageAlign::CENTER);
+          it.image((it.get_width() / 2), 104, id(casita_idle), ImageAlign::CENTER);
+          id(draw_home_info).execute();
           id(draw_timer_timeline).execute();
           id(draw_active_timer_widget).execute();
       - id: listening_page
@@ -822,5 +979,6 @@ display:
       - id: muted_page
         lambda: |-
           it.fill(Color::BLACK);
+          id(draw_home_info).execute();
           id(draw_timer_timeline).execute();
           id(draw_active_timer_widget).execute();
