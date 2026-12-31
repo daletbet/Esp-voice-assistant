@@ -14,10 +14,18 @@ substitutions:
   room_2_temp_entity: sensor.main_bedroom_thermometer_temperature
   room_3_name: Small bedroom
   room_3_temp_entity: sensor.0x0ceff6fffe79d03d_temperature
+  # Waste collection (Waste Collection Schedule). The list is sorted by date automatically.
+  waste_1_name: GFT
+  waste_1_entity: sensor.waste_collection_schedule_gft
+  waste_2_name: Paper
+  waste_2_entity: sensor.waste_collection_schedule_paper_cardboard
+  waste_3_name: PMD
+  waste_3_entity: sensor.waste_collection_schedule_pmd
+  waste_4_name: Restafval
+  waste_4_entity: sensor.waste_collection_schedule_restafval
   # =================================================================================
 
   loading_illustration_file: https://github.com/esphome/wake-word-voice-assistants/raw/main/casita/loading_320_240.png
-  idle_illustration_file: https://github.com/esphome/wake-word-voice-assistants/raw/main/casita/idle_320_240.png
   listening_illustration_file: https://github.com/esphome/wake-word-voice-assistants/raw/main/casita/listening_320_240.png
   thinking_illustration_file: https://github.com/esphome/wake-word-voice-assistants/raw/main/casita/thinking_320_240.png
   replying_illustration_file: https://github.com/esphome/wake-word-voice-assistants/raw/main/casita/replying_320_240.png
@@ -496,8 +504,8 @@ script:
       - lambda: |
           id(check_if_timers_active).execute();
           if (id(global_is_timer_active)){
-            id(s3_box_lcd).filled_rectangle(149 , 45 , 140 , 50 , Color::WHITE );
-            id(s3_box_lcd).rectangle(149 , 45 , 140 , 50 , Color::BLACK );
+            id(s3_box_lcd).filled_rectangle(172 , 4 , 140 , 38 , Color::WHITE );
+            id(s3_box_lcd).rectangle(172 , 4 , 140 , 38 , Color::BLACK );
 
             id(fetch_first_active_timer).execute();
             int hours_left = floor(id(global_first_active_timer).seconds_left / 3600);
@@ -513,7 +521,7 @@ script:
             } else {
               display_string = display_minute + ":" + display_seconds;
             }
-            id(s3_box_lcd).printf(219, 70, id(font_timer), Color::BLACK, TextAlign::CENTER, "%s", display_string.c_str());
+            id(s3_box_lcd).printf(242, 23, id(font_timer), Color::BLACK, TextAlign::CENTER, "%s", display_string.c_str());
           }
 
   # ===== Home info (weather + room temperatures) =====
@@ -584,8 +592,59 @@ script:
           // Left: time and date (from Home Assistant, in its time zone)
           auto now = id(ha_time).now();
           if (now.is_valid()) {
-            lcd.strftime(80, 64, id(font_clock), Color::WHITE, TextAlign::TOP_CENTER, "%H:%M", now);
-            lcd.strftime(80, 122, id(font_date), grey, TextAlign::TOP_CENTER, "%a %d %b", now);
+            lcd.strftime(72, 62, id(font_clock), Color::WHITE, TextAlign::TOP_CENTER, "%H:%M", now);
+            lcd.strftime(72, 118, id(font_date), grey, TextAlign::TOP_CENTER, "%a %d %b", now);
+          }
+
+          // Right: next waste collections, soonest first
+          struct Waste { const char *name; const char *icon; Color color; std::string state; int days; };
+          Waste waste[] = {
+              {"${waste_1_name}", "\U000F032A", Color(110, 200, 90), id(waste_1).state, 0},
+              {"${waste_2_name}", "\U000F03D6", Color(222, 180, 120), id(waste_2).state, 0},
+              {"${waste_3_name}", "\U000F044C", Color(90, 170, 255), id(waste_3).state, 0},
+              {"${waste_4_name}", "\U000F0A79", Color(200, 200, 200), id(waste_4).state, 0},
+          };
+          // Day number since 1970-01-01, for counting days between two dates
+          auto day_number = [](int y, int m, int d) -> int {
+            y -= m <= 2;
+            const int era = y / 400;
+            const int yoe = y - era * 400;
+            const int doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+            return era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
+          };
+          const int UNKNOWN_DAYS = 100000;
+          const int today = now.is_valid() ? day_number(now.year, now.month, now.day_of_month) : 0;
+          for (auto &w : waste) {
+            // Reads the date from e.g. "on Fri, 08.01.2027"
+            w.days = UNKNOWN_DAYS;
+            const size_t pos = w.state.find_first_of("0123456789");
+            int d, m, y;
+            if (now.is_valid() && pos != std::string::npos &&
+                sscanf(w.state.c_str() + pos, "%d.%d.%d", &d, &m, &y) == 3) {
+              const int days = day_number(y, m, d) - today;
+              if (days >= 0) w.days = days;
+            }
+          }
+          std::stable_sort(std::begin(waste), std::end(waste),
+                           [](const Waste &a, const Waste &b) { return a.days < b.days; });
+          static const char *const WEEKDAYS[] = {"Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"};
+          int row_y = 50;
+          for (const auto &w : waste) {
+            char when[16] = "--";
+            const bool soon = w.days <= 1;
+            if (w.days == 0) {
+              snprintf(when, sizeof(when), "Today");
+            } else if (w.days == 1) {
+              snprintf(when, sizeof(when), "Tomorrow");
+            } else if (w.days != UNKNOWN_DAYS) {
+              int d = 0, m = 0;
+              sscanf(w.state.c_str() + w.state.find_first_of("0123456789"), "%d.%d", &d, &m);
+              snprintf(when, sizeof(when), "%s %d/%d", WEEKDAYS[(today + w.days) % 7], d, m);
+            }
+            lcd.print(148, row_y, id(font_waste_icon), w.color, w.icon);
+            lcd.print(174, row_y + 2, id(font_response), Color::WHITE, w.name);
+            lcd.print(312, row_y + 2, id(font_response), soon ? id(weather_icon_color) : grey, TextAlign::TOP_RIGHT, when);
+            row_y += 27;
           }
 
           // Bottom: three rooms (stays above the timer bar, which starts at y=225)
@@ -831,12 +890,6 @@ image:
     type: RGB
     transparency: alpha_channel
   - platform: file
-    file: ${idle_illustration_file}
-    id: casita_idle
-    resize: 200x150  # smaller than the other pages, to make room for the home info
-    type: RGB
-    transparency: alpha_channel
-  - platform: file
     file: ${listening_illustration_file}
     id: casita_listening
     resize: 320x240
@@ -910,7 +963,7 @@ font:
       family: ${font_family}
       weight: 300
     id: font_clock
-    size: 50
+    size: 46
     glyphs: "0123456789:"
   - file:
       type: gfonts
@@ -928,6 +981,15 @@ font:
     size: 24
     glyphsets:
       - ${font_glyphsets}
+  - file: https://github.com/Templarian/MaterialDesign-Webfont/raw/v7.4.47/fonts/materialdesignicons-webfont.ttf
+    id: font_waste_icon
+    size: 22
+    glyphs:
+      - "\U000F032A"  # leaf (GFT)
+      - "\U000F03D6"  # box (paper)
+      - "\U000F044C"  # recycle (PMD)
+      - "\U000F0A79"  # bin (restafval)
+      - "\U000F036D"  # microphone off (muted)
   - file: https://github.com/Templarian/MaterialDesign-Webfont/raw/v7.4.47/fonts/materialdesignicons-webfont.ttf
     id: font_weather_icon
     size: 40
@@ -988,6 +1050,26 @@ sensor:
       - script.execute: refresh_home_info
 
 text_sensor:
+  - platform: homeassistant
+    id: waste_1
+    entity_id: ${waste_1_entity}
+    on_value:
+      - script.execute: refresh_home_info
+  - platform: homeassistant
+    id: waste_2
+    entity_id: ${waste_2_entity}
+    on_value:
+      - script.execute: refresh_home_info
+  - platform: homeassistant
+    id: waste_3
+    entity_id: ${waste_3_entity}
+    on_value:
+      - script.execute: refresh_home_info
+  - platform: homeassistant
+    id: waste_4
+    entity_id: ${waste_4_entity}
+    on_value:
+      - script.execute: refresh_home_info
   - platform: homeassistant
     id: weather_condition
     entity_id: ${weather_entity}
@@ -1055,7 +1137,6 @@ display:
       - id: idle_page
         lambda: |-
           it.fill(id(idle_color));
-          it.image(219, 104, id(casita_idle), ImageAlign::CENTER);
           id(draw_home_info).execute();
           id(draw_timer_timeline).execute();
           id(draw_active_timer_widget).execute();
@@ -1105,5 +1186,6 @@ display:
         lambda: |-
           it.fill(Color::BLACK);
           id(draw_home_info).execute();
+          it.print(143, 12, id(font_waste_icon), Color(230, 70, 70), "\U000F036D");  // microphone off
           id(draw_timer_timeline).execute();
           id(draw_active_timer_widget).execute();
